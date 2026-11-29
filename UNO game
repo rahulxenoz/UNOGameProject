@@ -1,0 +1,772 @@
+#include <iostream>
+#include <iomanip>
+#include <ctime>
+#include <cstdlib>
+#include <string>
+#include <limits>
+
+using namespace std;
+
+// CONSTANTS
+const int MAX_CARDS = 108;
+const int MAX_HAND = 108;          // A player can temporarily hold many cards
+const int INITIAL_HAND_SIZE = 7;
+const int MAX_PLAYERS = 4;
+const int MIN_PLAYERS = 2;
+const int MAX_DISCARD = 108;
+
+// ENUMS
+enum Color { RED, GREEN, BLUE, YELLOW, WILD };
+enum CardType { NUMBER, SKIP, REVERSE, DRAW_TWO, WILD_CARD, WILD_DRAW_FOUR };
+
+// CARD CLASS
+class Card {
+private:
+    Color color;
+    CardType type;
+    int number;       // -1 for special cards
+    bool valid;       // false means this is an empty/sentinel card
+
+public:
+    Card() : color(RED), type(NUMBER), number(0), valid(false) {}
+
+    Card(Color c, CardType t, int num = -1)
+        : color(c), type(t), number(num), valid(true) {}
+
+    Color getColor() const {
+        return color;
+    }
+
+    CardType getType() const {
+        return type;
+    }
+
+    int getNumber() const {
+        return number;
+    }
+
+    bool isValid() const {
+        return valid;
+    }
+
+    bool isWild() const {
+        return color == WILD;
+    }
+
+    // Check whether this card can be played on the current card.
+    // activeColor is important after a Wild card has been played.
+    bool canPlayOn(const Card& other, Color activeColor) const {
+        if (!valid) return false;
+
+        // Any Wild card can be played.
+        if (color == WILD)
+            return true;
+
+        // If the top card is Wild, the player must follow the chosen color.
+        if (other.isWild())
+            return color == activeColor;
+
+        // Normal UNO matching rules.
+        if (color == other.color)
+            return true;
+
+        if (type == NUMBER && other.type == NUMBER)
+            return number == other.number;
+
+        if (type == other.type && type != NUMBER)
+            return true;
+
+        return false;
+    }
+
+    string toString() const {
+        if (!valid)
+            return "Empty Card";
+
+        string colorStr;
+
+        switch (color) {
+            case RED: colorStr = "Red"; break;
+            case GREEN: colorStr = "Green"; break;
+            case BLUE: colorStr = "Blue"; break;
+            case YELLOW: colorStr = "Yellow"; break;
+            case WILD: colorStr = "Wild"; break;
+        }
+
+        if (type == NUMBER) {
+            return colorStr + " " + to_string(number);
+        } else if (type == SKIP) {
+            return colorStr + " Skip";
+        } else if (type == REVERSE) {
+            return colorStr + " Reverse";
+        } else if (type == DRAW_TWO) {
+            return colorStr + " Draw Two";
+        } else if (type == WILD_CARD) {
+            return "Wild";
+        } else if (type == WILD_DRAW_FOUR) {
+            return "Wild Draw Four";
+        }
+
+        return "Unknown";
+    }
+};
+
+// DECK CLASS
+class Deck {
+private:
+    Card cards[MAX_CARDS];
+    Card discardPile[MAX_DISCARD];
+    int cardCount;
+    int discardCount;
+
+public:
+    Deck() {
+        cardCount = 0;
+        discardCount = 0;
+        initializeDeck();
+        shuffleDeck();
+    }
+
+    void initializeDeck() {
+        cardCount = 0;
+        discardCount = 0;
+
+        Color colors[4] = { RED, GREEN, BLUE, YELLOW };
+
+        // One 0 and two of each 1-9 for each color
+        for (int c = 0; c < 4; c++) {
+            cards[cardCount++] = Card(colors[c], NUMBER, 0);
+
+            for (int num = 1; num <= 9; num++) {
+                cards[cardCount++] = Card(colors[c], NUMBER, num);
+                cards[cardCount++] = Card(colors[c], NUMBER, num);
+            }
+        }
+
+        // Two Skip, Reverse and Draw Two cards for each color
+        for (int c = 0; c < 4; c++) {
+            cards[cardCount++] = Card(colors[c], SKIP);
+            cards[cardCount++] = Card(colors[c], SKIP);
+
+            cards[cardCount++] = Card(colors[c], REVERSE);
+            cards[cardCount++] = Card(colors[c], REVERSE);
+
+            cards[cardCount++] = Card(colors[c], DRAW_TWO);
+            cards[cardCount++] = Card(colors[c], DRAW_TWO);
+        }
+
+        // Four Wild cards
+        for (int i = 0; i < 4; i++)
+            cards[cardCount++] = Card(WILD, WILD_CARD);
+
+        // Four Wild Draw Four cards
+        for (int i = 0; i < 4; i++)
+            cards[cardCount++] = Card(WILD, WILD_DRAW_FOUR);
+    }
+
+    void shuffleDeck() {
+        for (int i = cardCount - 1; i > 0; i--) {
+            int j = rand() % (i + 1);
+            Card temp = cards[i];
+            cards[i] = cards[j];
+            cards[j] = temp;
+        }
+    }
+
+    Card drawCard() {
+        if (cardCount == 0)
+            reshuffleDiscard();
+
+        if (cardCount == 0)
+            return Card();
+
+        return cards[--cardCount];
+    }
+
+    void addToDiscard(const Card& card) {
+        if (card.isValid() && discardCount < MAX_DISCARD)
+            discardPile[discardCount++] = card;
+    }
+
+    void reshuffleDiscard() {
+        // The top card must remain on the table.
+        if (discardCount <= 1)
+            return;
+
+        Card topCard = discardPile[discardCount - 1];
+        discardCount--;
+
+        while (discardCount > 0 && cardCount < MAX_CARDS) {
+            cards[cardCount++] = discardPile[--discardCount];
+        }
+
+        // Put the top card back.
+        discardPile[discardCount++] = topCard;
+
+        shuffleDeck();
+    }
+
+    int getDeckSize() const {
+        return cardCount;
+    }
+
+    Card getTopDiscard() const {
+        if (discardCount == 0)
+            return Card();
+
+        return discardPile[discardCount - 1];
+    }
+};
+
+// PLAYER CLASS
+class Player {
+private:
+    string name;
+    Card hand[MAX_HAND];
+    int handSize;
+    int score;
+
+public:
+    Player() : name(""), handSize(0), score(0) {}
+
+    Player(const string& n) : name(n), handSize(0), score(0) {}
+
+    bool addCard(const Card& card) {
+        if (!card.isValid())
+            return false;
+
+        if (handSize >= MAX_HAND)
+            return false;
+
+        hand[handSize++] = card;
+        return true;
+    }
+
+    Card playCard(int index) {
+        if (index < 0 || index >= handSize)
+            return Card();
+
+        Card card = hand[index];
+
+        for (int i = index; i < handSize - 1; i++)
+            hand[i] = hand[i + 1];
+
+        handSize--;
+        return card;
+    }
+
+    int getHandSize() const {
+        return handSize;
+    }
+
+    string getName() const {
+        return name;
+    }
+
+    int getScore() const {
+        return score;
+    }
+
+    void setScore(int s) {
+        score = s;
+    }
+
+    Card* getHand() {
+        return hand;
+    }
+
+    const Card* getHand() const {
+        return hand;
+    }
+
+    void printHand() const {
+        cout << "\n" << name << "'s hand (" << handSize << " cards):\n";
+
+        for (int i = 0; i < handSize; i++)
+            cout << "  " << i + 1 << ": " << hand[i].toString() << "\n";
+
+        cout << "\n";
+    }
+};
+
+// GAME CLASS
+class UNOGame {
+private:
+    Deck deck;
+    Player players[MAX_PLAYERS];
+    int playerCount;
+    int currentPlayerIndex;
+    bool gameOver;
+    Color currentWildColor;
+    Card currentCard;
+    int direction;       // 1 = clockwise, -1 = counter-clockwise
+
+public:
+    UNOGame(const string playerNames[], int count) {
+        if (count < MIN_PLAYERS || count > MAX_PLAYERS)
+            throw "Number of players must be between 2 and 4";
+
+        playerCount = count;
+        currentPlayerIndex = 0;
+        gameOver = false;
+        currentWildColor = RED;
+        direction = 1;
+
+        for (int i = 0; i < count; i++)
+            players[i] = Player(playerNames[i]);
+
+        initializeGame();
+    }
+
+    void initializeGame() {
+        // Deal 7 cards to every player.
+        for (int i = 0; i < INITIAL_HAND_SIZE; i++) {
+            for (int p = 0; p < playerCount; p++) {
+                Card card = deck.drawCard();
+
+                if (card.isValid())
+                    players[p].addCard(card);
+            }
+        }
+
+        // Start with a number card so there is no opening action-card problem.
+        Card firstCard = deck.drawCard();
+
+        while (firstCard.isValid() && firstCard.getType() != NUMBER) {
+            deck.addToDiscard(firstCard);
+            firstCard = deck.drawCard();
+        }
+
+        if (!firstCard.isValid())
+            throw "Unable to start the game because the deck is empty";
+
+        currentCard = firstCard;
+        currentWildColor = currentCard.getColor();
+        deck.addToDiscard(firstCard);
+    }
+
+    void startGame() {
+        cout << "\n========== UNO GAME STARTED! ==========\n";
+
+        while (!gameOver) {
+            displayGameState();
+
+            Player& currentPlayer = players[currentPlayerIndex];
+
+            cout << "\n" << currentPlayer.getName() << "'s turn\n";
+
+            bool turnEnded = false;
+            bool cardPlayed = false;
+
+            while (!turnEnded) {
+                cout << "\nCurrent card: " << currentCard.toString() << "\n";
+
+                if (currentCard.isWild()) {
+                    cout << "Active color: " << colorToString(currentWildColor) << "\n";
+                }
+
+                currentPlayer.printHand();
+
+                cout << "Options:\n";
+                cout << "  1-" << currentPlayer.getHandSize()
+                     << ": Play card by number\n";
+                cout << "  0: Draw a card\n";
+                cout << "  -1: Pass turn (only if you have no playable card)\n";
+                cout << "Enter choice: ";
+
+                int choice;
+                cin >> choice;
+
+                if (cin.fail()) {
+                    cin.clear();
+                    cin.ignore(1000, '\n');
+                    cout << "Invalid input! Please enter a number.\n";
+                    continue;
+                }
+
+                if (choice == 0) {
+                    Card drawn = deck.drawCard();
+
+                    if (!drawn.isValid()) {
+                        cout << "No cards are available to draw.\n";
+                        turnEnded = true;
+                        continue;
+                    }
+
+                    cout << "Drew: " << drawn.toString() << "\n";
+
+                    // A drawn card is added to the hand first.
+                    currentPlayer.addCard(drawn);
+
+                    // If it can be played, allow the player to play it immediately.
+                    if (canPlayCard(currentPlayer, drawn)) {
+                        cout << "The drawn card can be played.\n";
+                        cout << "Play it now? (1 = Yes, 0 = No): ";
+
+                        int playDrawn;
+                        cin >> playDrawn;
+
+                        while (cin.fail() || (playDrawn != 0 && playDrawn != 1)) {
+                            cin.clear();
+                            cin.ignore(1000, '\n');
+                            cout << "Enter 1 for Yes or 0 for No: ";
+                            cin >> playDrawn;
+                        }
+
+                        if (playDrawn == 1) {
+                            // It was added at the end of the hand.
+                            Card played = currentPlayer.playCard(
+                                currentPlayer.getHandSize() - 1
+                            );
+
+                            playCard(played);
+                            cardPlayed = true;
+                        }
+                    }
+
+                    // Drawing ends the turn if the card was not played.
+                    turnEnded = true;
+                }
+                else if (choice == -1) {
+                    if (!hasPlayableCard(currentPlayer)) {
+                        cout << "Passing turn...\n";
+                        turnEnded = true;
+                    } else {
+                        cout << "You have a playable card. You cannot pass.\n";
+                    }
+                }
+                else if (choice > 0 && choice <= currentPlayer.getHandSize()) {
+                    int index = choice - 1;
+                    Card* hand = currentPlayer.getHand();
+
+                    if (canPlayCard(currentPlayer, hand[index])) {
+                        Card played = currentPlayer.playCard(index);
+
+                        playCard(played);
+                        cardPlayed = true;
+                        turnEnded = true;
+                    } else if (hand[index].getType() == WILD_DRAW_FOUR &&
+                               hand[index].canPlayOn(currentCard, currentWildColor)) {
+                        cout << "You cannot play Wild Draw Four because you have "
+                             << "a card matching the active color.\n";
+                    } else {
+                        cout << "Card cannot be played on the current card.\n";
+                    }
+                }
+                else {
+                    cout << "Invalid choice!\n";
+                }
+            }
+
+            if (cardPlayed) {
+                // Check for win before applying the next-player effect.
+                if (players[currentPlayerIndex].getHandSize() == 0) {
+                    gameOver = true;
+                    cout << "\n" << players[currentPlayerIndex].getName()
+                         << " WINS!\n";
+                    break;
+                }
+
+                handleSpecialCard();
+            }
+
+            if (!gameOver)
+                nextTurn();
+        }
+
+        cout << "\n========== GAME OVER ==========\n";
+        displayScores();
+    }
+
+private:
+    string colorToString(Color color) const {
+        switch (color) {
+            case RED: return "Red";
+            case GREEN: return "Green";
+            case BLUE: return "Blue";
+            case YELLOW: return "Yellow";
+            case WILD: return "Wild";
+        }
+
+        return "Unknown";
+    }
+
+    // Check whether a card follows the normal matching rules AND
+    // whether Wild Draw Four is legally allowed.
+    bool canPlayCard(const Player& player, const Card& card) const {
+        if (!card.canPlayOn(currentCard, currentWildColor))
+            return false;
+
+        // Wild Draw Four can only be played when the player has
+        // no non-Wild card matching the current active color.
+        if (card.getType() == WILD_DRAW_FOUR) {
+            const Card* hand = player.getHand();
+
+            for (int i = 0; i < player.getHandSize(); i++) {
+                const Card& handCard = hand[i];
+
+                if (handCard.getColor() == currentWildColor &&
+                    handCard.getColor() != WILD) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    bool hasPlayableCard(const Player& player) const {
+        const Card* hand = player.getHand();
+
+        for (int i = 0; i < player.getHandSize(); i++) {
+            if (canPlayCard(player, hand[i]))
+                return true;
+        }
+
+        return false;
+    }
+
+    Color chooseColor() {
+        int colorChoice;
+
+        cout << "Choose color:\n";
+        cout << "  1. Red\n";
+        cout << "  2. Green\n";
+        cout << "  3. Blue\n";
+        cout << "  4. Yellow\n";
+        cout << "Enter choice (1-4): ";
+
+        cin >> colorChoice;
+
+        while (cin.fail() || colorChoice < 1 || colorChoice > 4) {
+            cin.clear();
+            cin.ignore(1000, '\n');
+
+            cout << "Invalid choice! Choose 1-4: ";
+            cin >> colorChoice;
+        }
+
+        switch (colorChoice) {
+            case 1: return RED;
+            case 2: return GREEN;
+            case 3: return BLUE;
+            case 4: return YELLOW;
+        }
+
+        return RED;
+    }
+
+    void playCard(const Card& played) {
+        currentCard = played;
+
+        if (played.isWild()) {
+            currentWildColor = chooseColor();
+        } else {
+            currentWildColor = played.getColor();
+        }
+
+        deck.addToDiscard(played);
+
+        cout << "Played: " << played.toString() << "\n";
+
+        if (played.isWild())
+            cout << "New active color: "
+                 << colorToString(currentWildColor) << "\n";
+    }
+
+    void drawCards(Player& player, int count) {
+        for (int i = 0; i < count; i++) {
+            Card drawn = deck.drawCard();
+
+            if (!drawn.isValid()) {
+                cout << "No more cards available.\n";
+                break;
+            }
+
+            player.addCard(drawn);
+        }
+    }
+
+    void handleSpecialCard() {
+        CardType type = currentCard.getType();
+
+        // Normal number or ordinary Wild card has no next-player penalty.
+        if (type == NUMBER || type == WILD_CARD)
+            return;
+
+        if (type == REVERSE) {
+            direction *= -1;
+
+            cout << "\nReverse! Direction changed.\n";
+
+            // In a 2-player UNO game, Reverse acts like Skip.
+            if (playerCount == 2) {
+                int skippedIndex = getNextPlayerIndex();
+
+                cout << players[skippedIndex].getName()
+                     << " misses a turn.\n";
+
+                // In a 2-player game, Reverse acts like Skip.
+                // Set the index to the skipped player so nextTurn()
+                // brings the turn back to the player who played Reverse.
+                currentPlayerIndex = skippedIndex;
+            }
+
+            return;
+        }
+
+        int nextIndex = getNextPlayerIndex();
+        Player& nextPlayer = players[nextIndex];
+
+        if (type == SKIP) {
+            cout << "\nSkip! " << nextPlayer.getName()
+                 << " misses a turn.\n";
+
+            // Move past the skipped player.
+            currentPlayerIndex = nextIndex;
+        }
+        else if (type == DRAW_TWO) {
+            cout << "\nDraw Two! " << nextPlayer.getName()
+                 << " draws 2 cards.\n";
+
+            drawCards(nextPlayer, 2);
+
+            // Move to the player who just drew.
+            currentPlayerIndex = nextIndex;
+        }
+        else if (type == WILD_DRAW_FOUR) {
+            cout << "\nWild Draw Four! " << nextPlayer.getName()
+                 << " draws 4 cards.\n";
+
+            drawCards(nextPlayer, 4);
+
+            // Move to the player who just drew.
+            currentPlayerIndex = nextIndex;
+        }
+    }
+
+    int getNextPlayerIndex() const {
+        return (currentPlayerIndex + direction + playerCount) % playerCount;
+    }
+
+    void nextTurn() {
+        if (!gameOver)
+            currentPlayerIndex =
+                (currentPlayerIndex + direction + playerCount) % playerCount;
+    }
+
+    void displayGameState() const {
+        cout << "\n--- Game State ---\n";
+        cout << "Deck size: " << deck.getDeckSize() << " cards\n";
+        cout << "Current card: " << currentCard.toString() << "\n";
+
+        if (currentCard.isWild())
+            cout << "Active color: " << colorToString(currentWildColor) << "\n";
+
+        cout << "Direction: "
+             << (direction == 1 ? "Clockwise" : "Counter-Clockwise")
+             << "\n";
+
+        for (int i = 0; i < playerCount; i++) {
+            cout << players[i].getName() << ": "
+                 << players[i].getHandSize() << " cards\n";
+        }
+
+        cout << "-----------------\n";
+    }
+
+    int calculateScore(const Player& player) const {
+        int score = 0;
+        const Card* hand = player.getHand();
+
+        for (int j = 0; j < player.getHandSize(); j++) {
+            switch (hand[j].getType()) {
+                case NUMBER:
+                    score += hand[j].getNumber();
+                    break;
+
+                case SKIP:
+                case REVERSE:
+                case DRAW_TWO:
+                    score += 20;
+                    break;
+
+                case WILD_CARD:
+                case WILD_DRAW_FOUR:
+                    score += 50;
+                    break;
+            }
+        }
+
+        return score;
+    }
+
+    void displayScores() {
+        cout << "\n--- Final Scores ---\n";
+
+        for (int i = 0; i < playerCount; i++) {
+            int score = calculateScore(players[i]);
+
+            players[i].setScore(score);
+
+            cout << players[i].getName()
+                 << ": " << score << " points\n";
+        }
+    }
+};
+
+// MAIN FUNCTION
+int main() {
+    try {
+        srand(static_cast<unsigned>(time(0)));
+
+        cout << "Welcome to UNO!\n";
+        cout << "================\n\n";
+
+        int numPlayers;
+
+        cout << "Enter number of players (2-4): ";
+        cin >> numPlayers;
+
+        while (cin.fail() ||
+               numPlayers < MIN_PLAYERS ||
+               numPlayers > MAX_PLAYERS) {
+
+            cin.clear();
+            cin.ignore(1000, '\n');
+
+            cout << "Invalid input! Enter 2-4: ";
+            cin >> numPlayers;
+        }
+
+        string playerNames[MAX_PLAYERS];
+
+        cin.ignore(numeric_limits<streamsize>::max(), '\n');
+
+        for (int i = 0; i < numPlayers; i++) {
+            cout << "Enter Player " << i + 1 << " name: ";
+            getline(cin, playerNames[i]);
+
+            while (playerNames[i].empty()) {
+                cout << "Name cannot be empty. Enter Player "
+                     << i + 1 << " name: ";
+                getline(cin, playerNames[i]);
+            }
+        }
+
+        UNOGame game(playerNames, numPlayers);
+        game.startGame();
+    }
+    catch (const char* msg) {
+        cerr << "Error: " << msg << "\n";
+        return 1;
+    }
+    catch (...) {
+        cerr << "Unknown error occurred!\n";
+        return 1;
+    }
+
+    cout << "\nThanks for playing!\n";
+
+    return 0;
+}
